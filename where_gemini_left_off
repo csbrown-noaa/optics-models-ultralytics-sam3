@@ -1,0 +1,7 @@
+"""If sam3.pt is ever updated in place""" don't worry about this.
+
+base image:  yeah, let's prefer later images.  Actually, the hierarchical yolo dockerfile is pinning the runtime to an old version of pytorch because of that particular library.  I'm pretty sure we can use even newer stuff.  The runtime is kept up to date.  Let's continue to discuss this.
+
+3) oh good idea.
+
+4) good idea

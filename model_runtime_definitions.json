@@ -1,0 +1,14 @@
+{
+  "optics-sam3": {
+    "region": "us-central1",
+    "image": "us-central1-docker.pkg.dev/ggn-nmfs-osi-dev-1/nmfs-dev-uc1-docker-repository/optics-sam3:latest",
+    "cpu": 4,
+    "memory": "16Gi",
+    "gpu": 1,
+    "gpu_type": "nvidia-l4",
+    "machine_type": "g2-standard-4",
+    "timeout": 360000,
+    "command": ["python"],
+    "args": ["/workspace/inference_runner.py"]
+  }
+}

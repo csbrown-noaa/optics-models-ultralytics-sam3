@@ -1,0 +1,22 @@
+{
+  "instances": [
+    "gs://ggn-nmfs-osi-dev-1-data/<TODO_YOUR_FOLDER>/test-images/littleFish.jpg",
+    "gs://ggn-nmfs-osi-dev-1-data/<TODO_YOUR_FOLDER>/test-images/noFish.jpg",
+    "gs://ggn-nmfs-osi-dev-1-data/<TODO_YOUR_FOLDER>/test-images/snapperFish.jpg"
+  ],
+  "parameters": {
+    "output_path": "gs://ggn-nmfs-osi-dev-1-data/<TODO_YOUR_FOLDER>/test-outputs/sam3_images/",
+    "config": {
+      "mode": "predict",
+      "text": ["fish", "coral"],
+      "conf": 0.15,
+      "iou": 0.70,
+      "imgsz": 1024,
+      "quantize": 16,
+      "retina_masks": false,
+      "mask_format": "rle",
+      "output_filename": "detections.kwcoco.json"
+    }
+  }
+}
+

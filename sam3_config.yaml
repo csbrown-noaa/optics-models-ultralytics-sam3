@@ -1,0 +1,13 @@
+schema_version: "1.0"
+mode: predict
+text:
+  - fish
+  - coral
+conf: 0.15
+iou: 0.70
+imgsz: 1024
+quantize: 16
+retina_masks: false
+mask_format: rle
+save: false
+output_filename: results.kwcoco.json
