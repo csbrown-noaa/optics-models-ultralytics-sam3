@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SAM 3 Model Instances Contract",
+  "description": "Validates SAM 3 instances: a non-empty array of mono image or video file paths/URIs (local or gs://). Rejects multi-camera structures and unsupported extensions.",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "type": "string",
+    "minLength": 1,
+    "pattern": "^.*\\S.*\\.([pP][nN][gG]|[jJ][pP][eE]?[gG]|[tT][iI][fF]{1,2}|[bB][mM][pP]|[wW][eE][bB][pP]|[mM][pP]4|[aA][vV][iI]|[mM][oO][vV]|[mM][kK][vV]|[wW][eE][bB][mM]|[mM]4[vV])$"
+  }
+}

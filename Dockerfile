@@ -30,11 +30,12 @@ bucket, blob = uri.replace('gs://', '', 1).split('/', 1); \
 print(f'Downloading {uri} -> ${SAM3_MODEL_PATH}...'); \
 storage.Client().bucket(bucket).blob(blob).download_to_filename('${SAM3_MODEL_PATH}')"
 
-# Copy application code
+# Copy application code and schemas
 COPY model.py .
 COPY app.py .
 COPY inference_runner.py .
 COPY contract_schema.json .
+COPY model_instances_schema.json .
 
 ENV HOME=/workspace
 ENV PYTHONUNBUFFERED=1
