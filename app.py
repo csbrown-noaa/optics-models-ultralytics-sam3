@@ -28,6 +28,7 @@ Separation of Concerns:
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import mimetypes
 import os
@@ -35,6 +36,7 @@ import shutil
 import signal
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
@@ -58,62 +60,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Sparse Outer Contract Schema (Draft-07)
+# Sparse Outer Contract Schema (Draft-07, loaded from sibling JSON file)
 # ---------------------------------------------------------------------------
 
-CONTRACT_SCHEMA: Dict[str, Any] = {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "Optics Model Inference Contract",
-    "description": "Vertex AI-compatible, model-agnostic inference payload.",
-    "type": "object",
-    "properties": {
-        "instances": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-                "oneOf": [
-                    {
-                        "type": "string",
-                        "minLength": 1,
-                    },
-                    {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "string",
-                            "minLength": 1,
-                        },
-                    },
-                    {
-                        "type": "object",
-                        "minProperties": 1,
-                        "additionalProperties": {
-                            "type": "string",
-                            "minLength": 1,
-                        },
-                    },
-                ]
-            },
-        },
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "output_path": {
-                    "type": "string",
-                    "minLength": 1,
-                },
-                "config": {
-                    "type": "object",
-                    "additionalProperties": True,
-                },
-            },
-            "required": ["output_path"],
-            "additionalProperties": False,
-        },
-    },
-    "required": ["instances", "parameters"],
-    "additionalProperties": False,
-}
+CONTRACT_SCHEMA_PATH = Path(__file__).resolve().parent / "contract_schema.json"
 
 MAX_IO_WORKERS = 16
 InstanceItem = Union[str, List[str], Dict[str, str]]
@@ -129,6 +79,12 @@ CORS(app)
 # ---------------------------------------------------------------------------
 # Contract Validation Helpers
 # ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def _load_contract_schema() -> Dict[str, Any]:
+    """Load the model-agnostic outer contract schema relative to `app.py`."""
+    return json.loads(CONTRACT_SCHEMA_PATH.read_text(encoding="utf-8"))
+
 
 def _is_valid_instance_item(item: Any) -> bool:
     """Return True if an instance item is a non-empty file path, list of paths, or camera-to-path dict."""
@@ -155,7 +111,7 @@ def validate_payload(payload: Any) -> Dict[str, Any]:
 
     if jsonschema is not None:
         try:
-            jsonschema.validate(instance=payload, schema=CONTRACT_SCHEMA)
+            jsonschema.validate(instance=payload, schema=_load_contract_schema())
         except jsonschema.ValidationError as exc:
             path = ".".join(str(p) for p in exc.absolute_path) or "<root>"
             raise ValueError(f"Payload contract validation failed at '{path}': {exc.message}") from exc
@@ -365,7 +321,7 @@ def execute_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     Validate and execute a single `{instances, parameters}` payload:
       1. Validate outer sparse contract.
-      2. Run optional `model.validate_config(config)` hook before downloading media.
+      2. Run optional `model.validate_inputs(instances, config)` hook before downloading media.
       3. Stage any `gs://` leaf inputs locally (preserving mono/multi-cam structure).
       4. Run `model.run_inference()` locally (return value is optional / void-safe).
       5. Upload all artifacts written to `local_output_dir` if `output_path` is `gs://`.
@@ -379,10 +335,10 @@ def execute_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     output_path: str = params["output_path"]
     config: Dict[str, Any] = dict(params.get("config") or {})
 
-    # Optional fail-fast hook: validate model-specific config before touching GCS
-    validate_cfg_hook = getattr(model, "validate_config", None)
-    if callable(validate_cfg_hook):
-        validate_cfg_hook(config)
+    # Optional fail-fast hook: validate model-specific instances & config before touching GCS
+    validate_inputs_hook = getattr(model, "validate_inputs", None)
+    if callable(validate_inputs_hook):
+        validate_inputs_hook(instances, config)
 
     run_id = f"run_{uuid.uuid4().hex[:12]}"
     needs_gcs_in = any(is_gcs_uri(p) for p in _iter_leaf_paths(instances))
