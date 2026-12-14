@@ -34,6 +34,7 @@ import mimetypes
 import os
 import shutil
 import signal
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
@@ -67,6 +68,7 @@ CONTRACT_SCHEMA_PATH = Path(__file__).resolve().parent / "contract_schema.json"
 
 MAX_IO_WORKERS = 16
 InstanceItem = Union[str, List[str], Dict[str, str]]
+_INFERENCE_LOCK = threading.Lock()
 
 # 360000 seconds = 100 hours to accommodate long-running video inference requests
 CHANNEL_TIMEOUT = int(os.environ.get("CHANNEL_TIMEOUT", "360000"))
@@ -323,7 +325,7 @@ def execute_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
       1. Validate outer sparse contract.
       2. Run optional `model.validate_inputs(instances, config)` hook before downloading media.
       3. Stage any `gs://` leaf inputs locally (preserving mono/multi-cam structure).
-      4. Run `model.run_inference()` locally (return value is optional / void-safe).
+      4. Run `model.run_inference()` locally (serialized via lock; return value is optional).
       5. Upload all artifacts written to `local_output_dir` if `output_path` is `gs://`.
       6. Clean up temporary staging workspace strictly in `finally`.
 
@@ -361,13 +363,14 @@ def execute_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             local_output_dir = Path(output_path).expanduser().resolve()
             local_output_dir.mkdir(parents=True, exist_ok=True)
 
-        # 3. Delegate to pure-local model.py (return value is optional)
-        logger.info("[%s] Invoking model.run_inference() on %d instance(s)...", run_id, len(local_instances))
-        model_result = model.run_inference(
-            instances=local_instances,
-            output_path=str(local_output_dir),
-            config=config,
-        )
+        # 3. Delegate to pure-local model.py (serialized to prevent concurrent GPU VRAM OOMs)
+        with _INFERENCE_LOCK:
+            logger.info("[%s] Invoking model.run_inference() on %d instance(s)...", run_id, len(local_instances))
+            model_result = model.run_inference(
+                instances=local_instances,
+                output_path=str(local_output_dir),
+                config=config,
+            )
 
         # 4. Upload all staged output artifacts back to GCS if requested
         uploaded_uris: Optional[List[str]] = None
