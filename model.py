@@ -33,65 +33,31 @@ try:
 except ImportError:  # pragma: no cover - optional for JSON-only environments
     yaml = None  # type: ignore[assignment]
 
+try:
+    import jsonschema
+except ImportError:  # pragma: no cover - optional for minimal local environments
+    jsonschema = None  # type: ignore[assignment]
+
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Constants & Strict Key Allowlists
+# Constants
 # ---------------------------------------------------------------------------
 
 DEFAULT_MODEL_PATH = "/workspace/weights/sam3.pt"
 MODEL_ENV_VAR = "SAM3_MODEL_PATH"
 
+SCHEMA_DIR = Path(__file__).resolve().parent
+INSTANCES_SCHEMA_FILENAME = "model_instances_schema.json"
+CONFIG_SCHEMA_FILENAME = "model_config_schema.json"
+
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
 
-VALID_MODES = {"predict", "track"}
-VALID_MASK_FORMATS = {"rle", "polygon", "none"}
-
-# Keys consumed by this wrapper (never forwarded to Ultralytics overrides)
-WRAPPER_KEYS = {
-    "mode",
-    "output_filename",
-    "mask_format",
-    "score_threshold_detection",
-    "schema_version",
-}
-
-# Prompt keys passed at predictor call time (never forwarded to Ultralytics __init__ overrides)
-PROMPT_KEYS = {
-    "text",
-    "bboxes",
-    "points",
-    "labels",
-    "multimask_output",
-}
-
-# Engine settings forwarded to Ultralytics predictor overrides
-ULTRALYTICS_OVERRIDE_KEYS = {
-    "model",
-    "conf",
-    "iou",
-    "imgsz",
-    "half",
-    "quantize",
-    "retina_masks",
-    "vid_stride",
-    "device",
-    "save",
-    "verbose",
-    "project",
-    "name",
-    "compile",
-    "batch",
-    "max_det",
-}
-
-ALLOWED_CONFIG_KEYS = WRAPPER_KEYS | PROMPT_KEYS | ULTRALYTICS_OVERRIDE_KEYS
-
 
 # ---------------------------------------------------------------------------
-# Fail-Fast Validation & Config Resolution (Runs BEFORE Importing PyTorch)
+# Pre-Flight Schema Validation & Config Partitioning
 # ---------------------------------------------------------------------------
 
 def resolve_model_path(config_model: Optional[str]) -> str:
@@ -111,160 +77,108 @@ def resolve_model_path(config_model: Optional[str]) -> str:
 
 def normalize_text_prompts(raw_text: Any) -> Optional[List[str]]:
     """
-    Normalize text prompts into a clean list of non-empty strings.
-    Accepts a single string ("fish"), comma-separated string ("fish,coral"),
-    or a list of strings (["fish", "coral"]).
+    Normalize text prompts into a list of strings.
+    Accepts a single/comma-separated string ("fish,coral") or list of strings.
     """
     if raw_text is None:
         return None
     if isinstance(raw_text, str):
-        prompts = [t.strip() for t in raw_text.split(",") if t.strip()]
-    elif isinstance(raw_text, list) and all(isinstance(t, str) for t in raw_text):
-        prompts = [t.strip() for t in raw_text if t.strip()]
-    else:
-        raise ValueError(
-            f"'text' must be a string or list of strings, got {type(raw_text).__name__}."
+        return [t.strip() for t in raw_text.split(",") if t.strip()]
+    return [t.strip() for t in raw_text if t.strip()]
+
+
+def _load_optional_schema(filename: str) -> Optional[Dict[str, Any]]:
+    """
+    Load an optional JSON Schema file located alongside `model.py`.
+    Returns None (NOP) if the file does not exist so downstream model teams
+    can omit or delete schema files without modifying `app.py`.
+    """
+    schema_path = SCHEMA_DIR / filename
+    try:
+        raw_text = schema_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        logger.debug("Optional schema file '%s' not found; skipping schema validation.", schema_path)
+        return None
+
+    return json.loads(raw_text)
+
+
+def _validate_against_optional_schema(data: Any, filename: str, label: str) -> None:
+    """Validate `data` against an optional Draft-07 schema file if present."""
+    schema = _load_optional_schema(filename)
+    if schema is None:
+        return
+    if jsonschema is None:
+        logger.warning(
+            "jsonschema is not installed; skipping '%s' schema validation for %s.",
+            filename,
+            label,
         )
+        return
 
-    if not prompts:
-        raise ValueError("'text' prompt cannot be empty.")
-    return prompts
+    try:
+        jsonschema.validate(instance=data, schema=schema)
+    except jsonschema.ValidationError as exc:
+        path = ".".join(str(p) for p in exc.absolute_path) or "<root>"
+        raise ValueError(f"{label} validation failed at '{path}': {exc.message}") from exc
 
 
-def validate_and_partition_config(
-    instances: Sequence[str],
-    output_path: str,
+def validate_inputs(
+    instances: Any,
+    config: Optional[Dict[str, Any]] = None,
+) -> None:
+    """
+    Public pre-flight validation hook called by `app.py` BEFORE GCS staging
+    or PyTorch imports.
+
+    Validates `instances` and `config` strictly against optional sibling JSON
+    schemas (`model_instances_schema.json`, `model_config_schema.json`).
+    If a schema file is absent, that check cleanly NOPs.
+    """
+    schema_instances = list(instances) if isinstance(instances, tuple) else instances
+    _validate_against_optional_schema(schema_instances, INSTANCES_SCHEMA_FILENAME, "Model instances")
+    _validate_against_optional_schema(
+        {} if config is None else config,
+        CONFIG_SCHEMA_FILENAME,
+        "Model config",
+    )
+
+
+def _partition_config(
+    resolved_paths: Sequence[Path],
     raw_config: Optional[Dict[str, Any]],
-) -> Tuple[List[Path], Path, Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     """
-    Validate all inputs and partition `raw_config` into:
-      - resolved_paths: validated local media Paths
-      - out_dir: resolved local output directory Path
-      - wrapper_cfg: wrapper-level settings (mode, mask_format, etc.)
+    Partition flat `raw_config` into the three buckets expected by Ultralytics:
+      - wrapper_cfg: wrapper-level settings (mode, mask_format, output_filename, etc.)
       - prompt_cfg: call-time prompt arguments (text, bboxes, points, labels)
-      - engine_overrides: sanitized Ultralytics overrides dict
-
-    Raises ValueError or FileNotFoundError immediately so misconfigured jobs
-    fail in <1 second without loading PyTorch or GPU weights.
+      - engine_overrides: Ultralytics predictor overrides dict
     """
-    if not instances or not isinstance(instances, (list, tuple)):
-        raise ValueError("'instances' must be a non-empty list of local file paths.")
-
-    if not output_path or not isinstance(output_path, str):
-        raise ValueError("'output_path' must be a non-empty local directory path.")
-
     config = dict(raw_config or {})
-
-    # 1. Reject unknown config keys immediately to prevent silent typos or late Ultralytics errors
-    unknown_keys = sorted(set(config.keys()) - ALLOWED_CONFIG_KEYS)
-    if unknown_keys:
-        raise ValueError(
-            f"Unrecognized config key(s): {unknown_keys}. "
-            f"Allowed keys: {sorted(ALLOWED_CONFIG_KEYS)}"
-        )
-
-    # 2. Validate local media files exist and classify media types
-    resolved_paths: List[Path] = []
-    has_images = False
-    has_videos = False
-    for raw_p in instances:
-        p = Path(raw_p).expanduser().resolve()
-        if not p.exists() or not p.is_file():
-            raise FileNotFoundError(f"Input media file not found: {p}")
-        ext = p.suffix.lower()
-        if ext in IMAGE_EXTENSIONS:
-            has_images = True
-        elif ext in VIDEO_EXTENSIONS:
-            has_videos = True
-        else:
-            raise ValueError(
-                f"Unsupported media extension '{ext}' for file '{p}'. "
-                f"Supported images: {sorted(IMAGE_EXTENSIONS)}; "
-                f"supported videos: {sorted(VIDEO_EXTENSIONS)}."
-            )
-        resolved_paths.append(p)
-
-    # 3. Validate mode (infer from media if omitted, but reject mixed media)
-    if has_images and has_videos:
-        raise ValueError(
-            "Mixed image and video files in a single batch are not supported. "
-            "Split static images ('predict') and videos ('track') into separate batches."
-        )
 
     mode = config.get("mode")
     if mode is None:
-        mode = "track" if has_videos else "predict"
-    elif mode not in VALID_MODES:
-        raise ValueError(f"Invalid mode '{mode}'. Must be one of {sorted(VALID_MODES)}.")
+        mode = "track" if resolved_paths[0].suffix.lower() in VIDEO_EXTENSIONS else "predict"
 
-    if mode == "track" and has_images:
-        raise ValueError(
-            "mode='track' requires video inputs, but received static image files. "
-            "Use mode='predict' for static images."
-        )
-    if mode == "predict" and has_videos:
-        raise ValueError(
-            "mode='predict' expects static image inputs, but received video files. "
-            "Use mode='track' for video inference."
-        )
-
-    # 4. Validate wrapper settings
-    mask_format = config.get("mask_format", "rle")
-    if mask_format not in VALID_MASK_FORMATS:
-        raise ValueError(
-            f"Invalid mask_format '{mask_format}'. Must be one of {sorted(VALID_MASK_FORMATS)}."
-        )
-
-    output_filename = str(config.get("output_filename", "results.kwcoco.json"))
-    if not output_filename.strip():
-        raise ValueError("'output_filename' cannot be empty.")
-
-    # 5. Validate prompts
-    text_prompts = normalize_text_prompts(config.get("text"))
     prompt_cfg: Dict[str, Any] = {}
-    if text_prompts is not None:
+    text_prompts = normalize_text_prompts(config.get("text"))
+    if text_prompts:
         prompt_cfg["text"] = text_prompts
-
     for key in ("bboxes", "points", "labels", "multimask_output"):
-        if key in config and config[key] is not None:
+        if config.get(key) is not None:
             prompt_cfg[key] = config[key]
-
-    if mode == "track" and not any(k in prompt_cfg for k in ("text", "bboxes", "points")):
-        raise ValueError(
-            "mode='track' requires at least one prompt ('text', 'bboxes', or 'points')."
-        )
-
-    # 6. Validate and assemble Ultralytics engine overrides
-    model_path = resolve_model_path(config.get("model"))
-    if not Path(model_path).exists():
-        raise FileNotFoundError(
-            f"SAM 3 weights file not found at '{model_path}'. "
-            f"Set config['model'], env var {MODEL_ENV_VAR}, or bake weights into {DEFAULT_MODEL_PATH}."
-        )
 
     default_conf = 0.05 if mode == "track" else 0.15
     conf = float(config.get("conf", default_conf))
-    if not (0.0 <= conf <= 1.0):
-        raise ValueError(f"'conf' must be between 0.0 and 1.0, got {conf}.")
-
-    iou = float(config.get("iou", 0.70))
-    if not (0.0 <= iou <= 1.0):
-        raise ValueError(f"'iou' must be between 0.0 and 1.0, got {iou}.")
-
     vid_stride = int(config.get("vid_stride", 1))
-    if vid_stride < 1:
-        raise ValueError(f"'vid_stride' must be >= 1, got {vid_stride}.")
-
     score_threshold_detection = config.get("score_threshold_detection", conf)
-    if score_threshold_detection is not None:
-        score_threshold_detection = float(score_threshold_detection)
 
     engine_overrides: Dict[str, Any] = {
         "task": "segment",
         "mode": "predict",
-        "model": model_path,
+        "model": resolve_model_path(config.get("model")),
         "conf": conf,
-        "iou": iou,
+        "iou": float(config.get("iou", 0.70)),
         "imgsz": int(config.get("imgsz", 1024)),
         "retina_masks": bool(config.get("retina_masks", False)),
         "save": bool(config.get("save", False)),
@@ -279,22 +193,22 @@ def validate_and_partition_config(
     if mode == "track":
         engine_overrides["vid_stride"] = vid_stride
 
-    # Forward any remaining explicitly provided optional Ultralytics overrides
     for opt_key in ("half", "device", "project", "name", "compile", "batch", "max_det"):
-        if opt_key in config and config[opt_key] is not None:
+        if config.get(opt_key) is not None:
             engine_overrides[opt_key] = config[opt_key]
 
     wrapper_cfg: Dict[str, Any] = {
         "mode": mode,
-        "mask_format": mask_format,
-        "output_filename": output_filename,
-        "score_threshold_detection": score_threshold_detection,
+        "mask_format": config.get("mask_format", "rle"),
+        "output_filename": str(config.get("output_filename", "results.kwcoco.json")),
+        "score_threshold_detection": (
+            float(score_threshold_detection) if score_threshold_detection is not None else None
+        ),
         "vid_stride": vid_stride,
         "schema_version": config.get("schema_version", "1.0"),
     }
 
-    out_dir = Path(output_path).expanduser().resolve()
-    return resolved_paths, out_dir, wrapper_cfg, prompt_cfg, engine_overrides
+    return wrapper_cfg, prompt_cfg, engine_overrides
 
 
 # ---------------------------------------------------------------------------
@@ -579,10 +493,9 @@ def run_inference(
     responses or batch logs) and writes the KWCOCO artifact into `output_path`
     only after the entire batch succeeds.
     """
-    # 1. Fail-fast validation before importing PyTorch/Ultralytics or touching GPU
-    resolved_paths, out_dir, wrapper_cfg, prompt_cfg, engine_overrides = (
-        validate_and_partition_config(instances, output_path, config)
-    )
+    resolved_paths = [Path(p).expanduser().resolve() for p in instances]
+    out_dir = Path(output_path).expanduser().resolve()
+    wrapper_cfg, prompt_cfg, engine_overrides = _partition_config(resolved_paths, config)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     output_file = out_dir / wrapper_cfg["output_filename"]
