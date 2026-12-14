@@ -11,11 +11,11 @@ Dependency hierarchy:
 
 Responsibilities:
   1. Resolve the single-batch `{instances, parameters}` payload path from
-     `--payload`, `INPUT_PAYLOAD_PATH`, or legacy `INPUT_FILE`.
+     `--payload` or the `INPUT_FILE` environment variable.
   2. Load the payload JSON from GCS (`gs://...`) or local/FUSE disk.
   3. Invoke `app.execute_payload(payload)` directly in-process.
-  4. Optionally write the lightweight JSON summary to `JSON_OUTPUT_LOCATION`.
-  5. Exit 0 on success or 1 on failure for Cloud Batch job status reporting.
+  4. Write the execution summary to `run_summary.json` inside `output_path`.
+  5. Print the summary to stdout and exit 0 on success or 1 on failure.
 """
 
 from __future__ import annotations
@@ -33,9 +33,8 @@ import app
 
 logger = logging.getLogger(__name__)
 
-# Supported payload path environment variables (new HLD first, legacy DAG fallback)
-PAYLOAD_ENV_VARS = ("INPUT_PAYLOAD_PATH", "INPUT_FILE")
-JSON_OUTPUT_ENV_VAR = "JSON_OUTPUT_LOCATION"
+INPUT_FILE_ENV_VAR = "INPUT_FILE"
+SUMMARY_FILENAME = "run_summary.json"
 
 
 def load_json_from_path(uri_or_path: str) -> Dict[str, Any]:
@@ -61,33 +60,37 @@ def load_json_from_path(uri_or_path: str) -> Dict[str, Any]:
     return data
 
 
-def write_json_to_path(data: Dict[str, Any], uri_or_path: str) -> None:
-    """Write a JSON object to either a GCS URI or a local/FUSE file path."""
-    serialized = json.dumps(data, indent=2)
-    if app.is_gcs_uri(uri_or_path):
+def write_summary_to_output_path(summary: Dict[str, Any], output_path: str) -> str:
+    """Write `run_summary.json` into `output_path` (GCS prefix or local/FUSE directory)."""
+    serialized = json.dumps(summary, indent=2)
+    if app.is_gcs_uri(output_path):
+        bucket_name, base_prefix = app.parse_gcs_uri(output_path)
+        base_prefix = base_prefix.rstrip("/")
+        blob_path = f"{base_prefix}/{SUMMARY_FILENAME}" if base_prefix else SUMMARY_FILENAME
         client = app.get_gcs_client()
-        bucket_name, blob_path = app.parse_gcs_uri(uri_or_path)
         blob = client.bucket(bucket_name).blob(blob_path)
         blob.upload_from_string(serialized, content_type="application/json")
-        logger.info("[RUNNER] Uploaded JSON summary to %s", uri_or_path)
-    else:
-        dest = Path(uri_or_path).expanduser().resolve()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(serialized, encoding="utf-8")
-        logger.info("[RUNNER] Wrote JSON summary to %s", dest)
+        dest_uri = f"gs://{bucket_name}/{blob_path}"
+        logger.info("[RUNNER] Uploaded run summary to %s", dest_uri)
+        return dest_uri
+
+    dest = Path(output_path).expanduser().resolve() / SUMMARY_FILENAME
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(serialized, encoding="utf-8")
+    logger.info("[RUNNER] Wrote run summary to %s", dest)
+    return str(dest)
 
 
 def _resolve_payload_location(cli_payload: Optional[str]) -> str:
-    """Resolve payload path from CLI flag, INPUT_PAYLOAD_PATH, or legacy INPUT_FILE."""
+    """Resolve payload path from `--payload` CLI flag or `INPUT_FILE` env var."""
     if cli_payload:
         return cli_payload
-    for env_var in PAYLOAD_ENV_VARS:
-        val = os.environ.get(env_var)
-        if val:
-            logger.info("[RUNNER] Using payload path from env var %s=%s", env_var, val)
-            return val
+    env_val = os.environ.get(INPUT_FILE_ENV_VAR)
+    if env_val:
+        logger.info("[RUNNER] Using payload path from env var %s=%s", INPUT_FILE_ENV_VAR, env_val)
+        return env_val
     raise ValueError(
-        f"No payload path provided. Pass --payload or set one of: {', '.join(PAYLOAD_ENV_VARS)}"
+        f"No payload path provided. Pass --payload or set {INPUT_FILE_ENV_VAR}."
     )
 
 
@@ -101,12 +104,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=None,
         help="GCS URI or local path to the {instances, parameters} JSON payload.",
     )
-    parser.add_argument(
-        "--json-output",
-        type=str,
-        default=None,
-        help="Optional GCS URI or local path to write the lightweight JSON execution summary.",
-    )
     args = parser.parse_args(argv)
 
     logger.info("==================================================")
@@ -118,9 +115,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         payload = load_json_from_path(payload_location)
         summary = app.execute_payload(payload)
 
-        json_out = args.json_output or os.environ.get(JSON_OUTPUT_ENV_VAR)
-        if json_out:
-            write_json_to_path(summary, json_out)
+        write_summary_to_output_path(summary, summary["output_path"])
 
         print(json.dumps(summary, indent=2), flush=True)
         logger.info("[RUNNER] Job complete. Exiting 0.")
