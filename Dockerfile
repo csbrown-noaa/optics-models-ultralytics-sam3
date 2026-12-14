@@ -36,6 +36,7 @@ COPY app.py .
 COPY inference_runner.py .
 COPY contract_schema.json .
 COPY model_instances_schema.json .
+COPY model_config_schema.json .
 
 ENV HOME=/workspace
 ENV PYTHONUNBUFFERED=1

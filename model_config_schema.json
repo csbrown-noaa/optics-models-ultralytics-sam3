@@ -1,0 +1,138 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SAM 3 Model Config Contract",
+  "description": "Validates SAM 3 parameters.config keys, types, enums, and numeric bounds. Rejects unrecognized keys.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "mode": {
+      "type": ["string", "null"],
+      "enum": ["predict", "track", null]
+    },
+    "output_filename": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "mask_format": {
+      "type": "string",
+      "enum": ["rle", "polygon", "none"]
+    },
+    "score_threshold_detection": {
+      "type": ["number", "null"],
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "text": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      ]
+    },
+    "bboxes": {
+      "type": ["array", "null"],
+      "minItems": 1
+    },
+    "points": {
+      "type": ["array", "null"],
+      "minItems": 1
+    },
+    "labels": {
+      "type": ["array", "integer", "null"],
+      "minItems": 1
+    },
+    "multimask_output": {
+      "type": ["boolean", "null"]
+    },
+    "model": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "conf": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "iou": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "imgsz": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "half": {
+      "type": ["boolean", "null"]
+    },
+    "quantize": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "enum": [8, 16, 32]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "retina_masks": {
+      "type": "boolean"
+    },
+    "vid_stride": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "device": {
+      "type": ["string", "integer", "null"]
+    },
+    "save": {
+      "type": "boolean"
+    },
+    "verbose": {
+      "type": "boolean"
+    },
+    "project": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "name": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "compile": {
+      "type": ["boolean", "string", "null"]
+    },
+    "batch": {
+      "type": ["integer", "null"],
+      "minimum": 1
+    },
+    "max_det": {
+      "type": ["integer", "null"],
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false
+}
