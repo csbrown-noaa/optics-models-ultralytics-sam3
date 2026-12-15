@@ -52,8 +52,14 @@ We recommend developing and validating on a **Google Cloud Workstation with an a
 2. **Stage 2:** Dockerized HTTP endpoint via `app.py` (validates container, weights, GCS staging, and Vertex AI `/predict`).
 3. **Stage 3:** Cloud Batch / Airflow execution via `inference_runner.py` (local container smoke test, Artifact Registry push, and Airflow DAG trigger).
 
-### Prerequisite: Authenticate with Google Cloud
-Ensure Application Default Credentials (ADC) are available in your local environment so container runs can access your GCS test buckets (and ensure your build host has GCS read access to pull the `sam3.pt` checkpoint during `docker build`):
+### Prerequisite: Clone the Repository & Authenticate with Google Cloud
+
+```bash
+git clone https://github.com/csbrown-noaa/optics-models-ultralytics-sam3.git
+cd optics-models-ultralytics-sam3
+```
+
+Ensure Application Default Credentials (ADC) are available in your local environment so container runs can access your GCS test buckets (and ensure your build host has GCS read access to pull the `sam3.pt` checkpoint):
 
 ```bash
 gcloud auth application-default login
@@ -63,21 +69,44 @@ gcloud auth application-default login
 
 ## 💻 Stage 1: Local Testing via `model.py` (No Docker, No GCS)
 
-Because `model.py` has zero GCS or HTTP dependencies, test your SAM 3 prompts, thresholds, and KWCOCO outputs directly against local media on your workstation first:
+Because `model.py` has zero GCS or HTTP dependencies, test your SAM 3 prompts, thresholds, and KWCOCO outputs directly against local media on your workstation first.
+
+### 1.1 Set Up a Python Virtual Environment
 
 ```bash
-# Run with CLI flags + Ultralytics-style key=value overrides
-python model.py \
-  --instances ./local_images/ \
-  --output-path ./local_outputs/ \
-  --config ./sam3_config.yaml \
-  conf=0.25 text=fish,coral
-
-# Or run directly from a local JSON payload matching the canonical contract
-python model.py --payload test_payloads/test_payload_local_fuse.json
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-*(If your local weights live outside `/workspace/weights/sam3.pt`, pass `model=/path/to/sam3.pt` on the CLI or set `export SAM3_MODEL_PATH=/path/to/sam3.pt`.)*
+### 1.2 Download SAM 3 Weights Locally
+
+Inside Docker, weights are baked into `/workspace/weights/sam3.pt`. For local workstation testing (where `/workspace` is typically not writable), download the checkpoint into a local directory and point `SAM3_MODEL_PATH` at it (or pass `model=./weights/sam3.pt` on the CLI):
+
+```bash
+mkdir -p ./weights
+gcloud storage cp gs://ggn-nmfs-osi-dev-1-data/sefsc/gfisher/models/sam3/sam3.pt ./weights/sam3.pt
+export SAM3_MODEL_PATH="$(pwd)/weights/sam3.pt"
+```
+
+### 1.3 Run `model.py` Against Local Sample Media
+
+```bash
+# Test 1: Static images (CLI flags + config YAML + Ultralytics-style key=value overrides)
+python model.py \
+  --instances ./test_payloads/images/ \
+  --output-path ./local_outputs/images \
+  --config ./sam3_config.yaml \
+  conf=0.15 text=fish
+
+# Test 2: Video tracking (use a higher conf to avoid VRAM OOM on dense frames)
+python model.py \
+  --instances ./test_payloads/videos/ \
+  --output-path ./local_outputs/videos \
+  mode=track text=fish conf=0.35 vid_stride=2
+```
+
+*(You can also run `model.py` directly from a local JSON payload matching the canonical contract via `python model.py --payload <path/to/local_payload.json>`.)*
 
 ---
 
@@ -226,4 +255,3 @@ Download `gs://ggn-nmfs-osi-dev-1-data/configs/model_runtime_definitions.json`, 
 | `model` | `string \| null` | Resolved automatically | Override weights path. Precedence: `config.model` → `SAM3_MODEL_PATH` env var → `/workspace/weights/sam3.pt`. |
 | `save` | `bool` | `false` | Whether Ultralytics writes rendered visualization images/videos (keep `false` in Cloud Batch). |
 | `verbose`, `half`, `device`, `project`, `name`, `compile`, `batch`, `max_det` | Various | `null` / `false` | Optional Ultralytics engine overrides accepted by `model_config_schema.json` and forwarded when set. |
-
