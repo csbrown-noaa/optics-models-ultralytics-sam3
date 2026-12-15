@@ -8,8 +8,8 @@
     "output_path": "gs://ggn-nmfs-osi-dev-1-data/<TODO_YOUR_FOLDER>/test-outputs/sam3_images/",
     "config": {
       "mode": "predict",
-      "text": ["fish", "coral"],
-      "conf": 0.15,
+      "text": ["fish"],
+      "conf": 0.5,
       "iou": 0.70,
       "imgsz": 1024,
       "quantize": 16,

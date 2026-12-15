@@ -7,7 +7,7 @@
     "config": {
       "mode": "track",
       "text": ["fish"],
-      "conf": 0.05,
+      "conf": 0.50,
       "iou": 0.70,
       "imgsz": 1024,
       "vid_stride": 1,
