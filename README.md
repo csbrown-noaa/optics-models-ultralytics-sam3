@@ -137,12 +137,18 @@ docker build \
 Start the Waitress HTTP server (`app.py` is the default `CMD`):
 
 ```bash
-docker run --rm --gpus all -p 8080:8080 \
+docker run --rm --runtime=nvidia -p 8080:8080 \
+  --user "$(id -u):$(id -g)" \
   -v ~/.config/gcloud:/tmp/.config/gcloud:ro \
   -e GOOGLE_APPLICATION_CREDENTIALS=/tmp/.config/gcloud/application_default_credentials.json \
   -e GOOGLE_CLOUD_PROJECT=ggn-nmfs-osi-dev-1 \
+  -e HOME=/tmp \
+  -e YOLO_CONFIG_DIR=/tmp/ultralytics \
+  -e TORCH_HOME=/tmp/torch \
   optics-sam3:latest
 ```
+
+> **Note on local `docker run` flags:** The `-v ~/.config/gcloud:...:ro` mount is read-only and never baked into the image. Because your local ADC file is `0600` owned by your host user (while the image defaults to non-root `USER 8080`), `--user "$(id -u):$(id -g)"` lets the container read your ADC file without loosening host file permissions, and pointing `HOME` / `YOLO_CONFIG_DIR` / `TORCH_HOME` to `/tmp` keeps caches writable. None of these flags are needed in Cloud Batch or Vertex AI, where the job's attached Service Account handles GCS auth automatically as `USER 8080`.
 
 In a second terminal, verify liveness and submit test payloads:
 
@@ -171,10 +177,14 @@ If successful, `/predict` returns HTTP 200 with `{"predictions": [{"status": "su
 Before pushing to the registry, verify the direct-execution Airflow bridge inside Docker on your workstation (no HTTP server spawned):
 
 ```bash
-docker run --rm --gpus all \
+docker run --rm --runtime=nvidia \
+  --user "$(id -u):$(id -g)" \
   -v ~/.config/gcloud:/tmp/.config/gcloud:ro \
   -e GOOGLE_APPLICATION_CREDENTIALS=/tmp/.config/gcloud/application_default_credentials.json \
   -e GOOGLE_CLOUD_PROJECT=ggn-nmfs-osi-dev-1 \
+  -e HOME=/tmp \
+  -e YOLO_CONFIG_DIR=/tmp/ultralytics \
+  -e TORCH_HOME=/tmp/torch \
   -e INPUT_FILE=gs://ggn-nmfs-osi-dev-1-data/<YOUR_FOLDER>/test_payload_images.json \
   optics-sam3:latest \
   python /workspace/inference_runner.py
@@ -255,3 +265,4 @@ Download `gs://ggn-nmfs-osi-dev-1-data/configs/model_runtime_definitions.json`, 
 | `model` | `string \| null` | Resolved automatically | Override weights path. Precedence: `config.model` → `SAM3_MODEL_PATH` env var → `/workspace/weights/sam3.pt`. |
 | `save` | `bool` | `false` | Whether Ultralytics writes rendered visualization images/videos (keep `false` in Cloud Batch). |
 | `verbose`, `half`, `device`, `project`, `name`, `compile`, `batch`, `max_det` | Various | `null` / `false` | Optional Ultralytics engine overrides accepted by `model_config_schema.json` and forwarded when set. |
+
